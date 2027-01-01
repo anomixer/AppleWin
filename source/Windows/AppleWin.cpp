@@ -57,6 +57,7 @@ Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 #include <direct.h>	// _mkdir for verification save path
 #include "RGBMonitor.h"
 #include "NTSC.h"
+#include "Appletini/AppletiniDisplay.h"
 
 #include "Configuration/About.h"
 #include "Configuration/PropertySheet.h"
@@ -300,6 +301,8 @@ static void ContinueExecution()
 		PerfMarker perfMarkerVideoRefresh(g_timeVideoRefresh);
 #endif
 		g_dwCyclesThisFrame -= dwClksPerFrame;
+		if (GetVideo().HasAppletiniVideo())
+			AppletiniVideoFrameBoundary();
 
 		if (g_bFullSpeed)
 			GetFrame().VideoRedrawScreenDuringFullSpeed(g_dwCyclesThisFrame);
@@ -581,7 +584,7 @@ int APIENTRY WinMain(HINSTANCE passinstance, HINSTANCE, LPSTR lpCmdLine, int)
 	SetUnhandledExceptionFilter(&HandleUnhandledException);
 #endif
 
-	char startDir[_MAX_PATH];
+	char startDir[MAX_PATH];
 	GetCurrentDirectory(sizeof(startDir), startDir);
 	g_sStartDir = startDir;
 	if (*(g_sStartDir.end()-1) != PATH_SEPARATOR) g_sStartDir += PATH_SEPARATOR;
@@ -642,7 +645,7 @@ int APIENTRY WinMain(HINSTANCE passinstance, HINSTANCE, LPSTR lpCmdLine, int)
 
 static void GetAppleWinVersion()
 {
-    char szPath[_MAX_PATH];
+    char szPath[MAX_PATH];
 
     if (0 == GetModuleFileName(NULL, szPath, sizeof(szPath)))
         strcpy_s(szPath, sizeof(szPath), __argv[0]);

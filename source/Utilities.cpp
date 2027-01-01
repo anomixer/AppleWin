@@ -279,7 +279,10 @@ void LoadConfiguration(bool loadImages)
 			GetCardMgr().InsertAux(type, noUpdateRegistry);
 			SetExpansionMemType(type, noUpdateRegistry);
 
-			RegLoadValue(regSection.c_str(), REGVALUE_AUX_NUM_BANKS, true, &dwTmp, kDefaultExMemoryBanksRealRW3);
+			if (type == CT_RamWorksIII)
+				RegLoadValue(regSection.c_str(), REGVALUE_AUX_NUM_BANKS, true, &dwTmp, kDefaultExMemoryBanksRealRW3);
+			else
+				dwTmp = 1;	// 1x 64K bank for Empty/80Col/Extended80Col cards (as CardManager::InsertAux)
 			SetRamWorksMemorySize(dwTmp, noUpdateRegistry);
 		}
 		else	// new install or legacy
@@ -312,7 +315,7 @@ void LoadConfiguration(bool loadImages)
 	{
 		for (UINT slot = SLOT1; slot < NUM_SLOTS; slot++)
 		{
-			if (GetCardMgr().QuerySlot(slot) == CT_GenericHDD)
+			if (HarddiskInterfaceCard::SupportsDiskImages(GetCardMgr().QuerySlot(slot)))
 			{
 				HarddiskInterfaceCard& card = dynamic_cast<HarddiskInterfaceCard&>(GetCardMgr().GetRef(slot));
 				for (UINT i = HARDDISK_1; i < NUM_HARDDISKS; i++)
@@ -468,7 +471,7 @@ void InsertHardDisks(const UINT slot, LPCSTR szImageName_harddisk[NUM_HARDDISKS]
 	if (res)
 		return;
 
-	if (GetCardMgr().QuerySlot(slot) != CT_GenericHDD)
+	if (!HarddiskInterfaceCard::SupportsDiskImages(GetCardMgr().QuerySlot(slot)))
 		GetCardMgr().Insert(slot, CT_GenericHDD);	// Enable the Harddisk controller card
 
 	res = true;

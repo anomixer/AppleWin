@@ -31,6 +31,7 @@ enum SS_CARDTYPE
 	CT_SDMusic,			// Soundcard
 	CT_BreakpointCard,
 	CT_VERA,			// Commander X16 VERA card
+	CT_Appletini,		// Hard disk controller & video adaptor & RamWorks & CPU accelerator
 	CT_NUM_CARDS,
 	CT_Undefined = -1	// NB. Only for cmd line struct
 };

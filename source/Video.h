@@ -199,6 +199,7 @@ public:
 		g_videoRomSize = 0;
 		g_videoRomRockerSwitch = false;
 		m_hasVidHD = false;
+		m_hasVidVERA = false;
 	}
 
 	~Video() {}
@@ -283,8 +284,14 @@ public:
 	const char* VideoGetAppWindowTitle();
 	const char* GetVideoChoices() { return g_aVideoChoices; }
 
+	bool HasAppletiniVideo() const;
+	void ResetAppletiniVideo();
+	bool HasExtendedVideo() const { return m_hasVidHD || HasAppletiniVideo(); }
+	BYTE GetAppletiniNewVideo() const { return m_appletiniNewVideo; }
 	bool HasVidHD() { return m_hasVidHD; }
 	void SetVidHD(bool hasVidHD) { m_hasVidHD = hasVidHD; }
+	BYTE GetAppletiniNewVideo() { return m_appletiniNewVideo; }
+	void SetAppletiniNewVideo(BYTE newVideo) { m_appletiniNewVideo = newVideo; }
 
 	// VERA: when a VERA card is installed, a larger framebuffer is requested.
 	bool HasVidVERA() { return m_hasVidVERA; }
@@ -312,6 +319,7 @@ private:
 	COLORREF g_nMonochromeRGB;	// saved to Registry
 	bool m_hasVidHD;
 	bool m_hasVidVERA;
+	BYTE m_appletiniNewVideo = 0;
 
 	static const UINT kVideoRomSize8K = kVideoRomSize4K*2;
 	static const UINT kVideoRomSize16K = kVideoRomSize8K*2;

@@ -75,7 +75,15 @@
 #define IDD_RAMWORKS3                   172
 #define IDD_SATURN                      174
 #define IDD_MOCKINGBOARD                175
-#define IDD_VERA_SD_CARD                176
+#define IDR_APPLETINI_C700              176
+#define IDR_APPLETINI_C800              177
+#define IDD_APPLETINI                   178
+#define IDC_APPLETINI_CLOCK             1140
+#define IDC_APPLETINI_IGNORE_C074       1141
+#define IDC_APPLETINI_RAMWORKS          1142
+#define IDC_APPLETINI_RAM32             1143
+#define IDC_APPLETINI_IMAGES            1144
+#define IDD_VERA_SD_CARD                179
 #define IDC_SLOT_OPT_VERA_SD_IMAGE      1150
 #define IDC_SLOT_OPT_VERA_SD_SELECT     1151
 #define IDC_SLOT_OPT_VERA_SD_UNMOUNT    1152
@@ -223,9 +231,9 @@
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
 #define _APS_NO_MFC                     1
-#define _APS_NEXT_RESOURCE_VALUE        173
+#define _APS_NEXT_RESOURCE_VALUE        180
 #define _APS_NEXT_COMMAND_VALUE         40026
-#define _APS_NEXT_CONTROL_VALUE         1130
+#define _APS_NEXT_CONTROL_VALUE         1155
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif

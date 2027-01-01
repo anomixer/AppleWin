@@ -15,8 +15,14 @@ and an IRQ line. The core is a C++ port of `apple2ts`'s TypeScript VERA
 (`src/worker/devices/vera/video.ts`, `pcm.ts`, `vera-psg.js`).
 
 > **Note:** This fork is synced with upstream AppleWin **master** (post
-> v1.32.1.0: PNG saved images via spng, VS2026 projects, CONTRIBUTING AI
-> policy). Merged 2026-10-22 into `feat/verafm`.
+> v1.33.0.0: Appletini ONE in slot 7, SSI263 improvements, save-state fixes,
+> PNG saved images via spng, VS2026 projects, CONTRIBUTING AI policy). Merged
+> 2027-01-01 into `feat/verafm`.
+>
+> **Documentation:** `VERA.md` is the consolidated specification/implementation
+> record/verification/session-handoff reference. The former `VERAFM.md` and
+> `applewin-session.md` files are retired; `AGENTS.md` remains the development
+> guide.
 >
 > **Development Model:** The VERA and FM expansion card features in this repository
 > are architected, designed, and verified by human contributors, with implementation
@@ -153,12 +159,20 @@ Key integration points:
 `VERAYM` implements the `ymfm_interface` hooks so the status register reflects
 the chip's BUSY window:
 
-- `ymfm_set_busy_end(clocks)` sets `m_busyEnd = m_clockCount + clocks`; ymfm
-  requests `32 * clock_prescale()` after each data write.
-- `ymfm_is_busy()` returns `m_clockCount < m_busyEnd`. **`m_clockCount` only
-  advances in `Generate()`** (+64 per native sample), which runs from
-  `VERAYM::Render()` inside `UpdateSound()`. A guest that polls `YM_DATA` bit 7
-  therefore only sees BUSY clear while audio is being generated.
+- `ymfm_set_busy_end(clocks)` converts the YM2151 chip-clock count
+  (3.579545 MHz) to 6502 cycles with `g_fCurrentCLK6502` and stores an absolute
+  deadline: `m_busyEndCycles = g_nCumulativeCycles +
+  ceil(clocks * g_fCurrentCLK6502 / kYMClock)`. ymfm requests
+  `32 * clock_prescale()` (= 64 chip clocks, about 18 cycles at 1.02 MHz) after
+  each data write.
+- `ymfm_is_busy()` returns `g_nCumulativeCycles < m_busyEndCycles`. BUSY is
+  now timed by CPU cycles, not generated audio samples. Previously it used
+  `m_clockCount`, which only advanced in `Generate()` during `UpdateSound()`,
+  so the guest stayed stuck in `YM_DATA` polls until the next ~1 ms audio batch;
+  FM-heavy games such as x16-hero v1.03 dropped to ~33 FPS. Verified after the
+  fix: the unmodified v1.03 HDV ran at a 17,150-cycle median frame (~59.5 FPS),
+  still reported `YM2151 (OPM) FM CHIP FOUND`, and fmtest's WAV dump peaked at
+  full scale (32704).
 - `VERAYM::Render(buf, numSamples)` resamples with linear interpolation
   (`m_resamplePhase`, `m_prevL/R`, `m_curL/R`) at `ratio = sampleRate / 44100`.
 - **Key-off must be clocked before an immediate key-on.** ymfm samples the key
@@ -335,6 +349,19 @@ the chip's BUSY window:
 - When the VERA card is present, the Video framebuffer is resized to
   **680×516** (borderless **640×480**, border **20** wide / **18** tall).
   See `Video::GetFrameBufferBorderless*/Border*` in `source\Video.cpp`.
+- `GetFrameBufferBorderlessWidth()` returns 640 (`kVideoWidthIIgs`) when
+  `HasVidVERA() || HasExtendedVideo()`, else 560 (`kVideoWidthII`).
+  `GetFrameBufferBorderlessHeight()` returns 480 for VERA, else 400 when
+  `HasExtendedVideo()` (VidHD or Appletini), else 384. `m_hasVidVERA` is
+  initialized false in `Video`'s constructor.
+- **Appletini coexist (upstream v1.33.0.0):** Appletini ONE in slot 7 is part of
+  `HasExtendedVideo()` and uses a 640×400 canvas. When both cards are installed,
+  VERA's 640×480 framebuffer wins for size/centring. Active VERA output makes
+  `Win32Frame::VideoPresentScreen` and `Video::Video_MakeScreenShot` skip
+  `AppletiniDisplayFrame()` and render VERA. When VERA output is inactive, the
+  Appletini frame is aspect-fitted (not stretched) into the 640×480 viewport
+  with 40-pixel top/bottom margins; `AppletiniDisplay.cpp::copyRaster` shifts
+  its framebuffer read by the same 40 rows.
 - The framebuffer is **bottom-up** (row 0 = bottom) — NTSC and VERA both map
   with `(framebufferHeight - 1) - y - borderHeight`.
 - The VERA 640×480 RGBA framebuffer is copied into the AppleWin framebuffer
@@ -353,16 +380,16 @@ must be centred within it. `NTSC_VideoInit` (`source\NTSC.cpp`) positions each
 scan line with two offsets:
 
 - **Vertical** `centringOffset = (borderlessHeight - 384)/2 - GetFrameBufferCentringOffsetY()`
-  — centres the image in the taller area, and subtracts VidHD's own vertical
-  shift (which `GetFrameBufferCentringValue()` applies when VidHD is present) so
-  the two mechanisms don't stack.
-- **Horizontal** `hCentring = (borderlessWidth > 560 && !HasVidHD()) ? (borderlessWidth - 560)/2 : 0`
-  — centres the image horizontally. This is needed **only when VERA is present
-  without VidHD**, because the existing VidHD centring (`GetFrameBufferCentringValue`)
-  already adds the horizontal offset when VidHD is installed.
+  — centres the image in the taller area, and subtracts the extended-video
+  vertical shift (VidHD or Appletini, via `GetFrameBufferCentringOffsetY()` and
+  `GetFrameBufferCentringValue()`) so the two mechanisms don't stack.
+- **Horizontal** `hCentring = (borderlessWidth > 560 && !HasExtendedVideo()) ? (borderlessWidth - 560)/2 : 0`
+  — centres the image horizontally. This is needed **only for a VERA-only
+  system**: with VidHD or Appletini installed, `HasExtendedVideo()` is true and
+  `GetFrameBufferCentringValue()` already adds the horizontal offset.
 
-Net result: the Apple II image is correctly centred for normal Apple II,
-IIgs, only-VERA, and VERA+VidHD combinations.
+Net result: the Apple II image is correctly centred for normal Apple II, IIgs,
+VERA-only, VERA+VidHD, VERA+Appletini, and Appletini-only combinations.
 
 ### Audio model
 
@@ -427,7 +454,8 @@ IIgs, only-VERA, and VERA+VidHD combinations.
     horizontal centring only applied when VidHD was present. Fixed in
     `NTSC_VideoInit` by subtracting `GetFrameBufferCentringOffsetY()` from the
     vertical offset and adding a horizontal centring offset only for the
-    only-VERA case (`!HasVidHD()`).
+    only-VERA case (`!HasExtendedVideo()`); Appletini ONE's centring shares
+    `GetFrameBufferCentringValue()` with VidHD.
 12. **Sandy/scratchy audio — root cause.** The VERA ring buffer is
     only ~3 frames (8820 bytes ≈ 50 ms), but the SSI263/Mockingboard fill-level
     feedback loop (steering `m_numSamplesError` via `SoundCore_GetErrorInc()`,
@@ -721,7 +749,9 @@ IIgs, only-VERA, and VERA+VidHD combinations.
     as the reference track when comparing the Apple //e zsmstream output
     ("slow motion + noise") against the X16 native playback.
 
-## Current integration and verification (2026-10-27)
+## Current integration and verification (2027-01-01)
+
+### Baseline: VERA/FM I/O migration and reset verification (2026-10-27)
 
 These changes were implemented with AI assistance under the project's human
 review policy. FM uses `/DEVICE SELECT`: Slot 2 `$C0A0/$C0A1`, Slot 4
@@ -756,9 +786,51 @@ order. Sonic's floppy load needed 50M cycles rather than the initial 15M.
 These checks do not replace listening, interactive-control or physical-board
 testing. The older fmtest/veramusic evidence above predates the I/O migration.
 
+### Post-merge state (2027-01-01)
+
+`feat/verafm` is synced with `fork/feat/verafm` at documentation commit
+`feb0d7bf`; the upstream merge is `83462ceb` (parents `55a9c9f2` and
+`b25e1dba`, i.e. upstream v1.33.0.0 plus follow-up fixes), followed by
+`31fe2f49` for the FM BUSY CPU-cycle fix. Version notes were updated in
+`feb0d7bf`.
+
+The merge added Appletini ONE (slot 7) and other upstream work without
+disabling the VERA/FM card. Key integration facts:
+
+- Both `CT_VERA` and `CT_Appletini` are registered in card enumeration,
+  settings apply/reset, and single-instance selection. `IDD_VERA_SD_CARD` was
+  renumbered from 176 to 179 because Appletini uses 176–178.
+- VERA requests a 640×480 framebuffer; upstream `HasExtendedVideo()` (VidHD or
+  Appletini) requests 640×400. VERA's active display wins; otherwise the
+  Appletini 640×400 canvas is centred/fitted in the taller viewport without
+  stretching, and screenshots follow the same rule. See the Display / framebuffer
+  model and NTSC centring sections above.
+- `VERAYM` BUSY uses CPU cycles via `g_nCumulativeCycles` and the YM2151
+  chip-clock conversion, not generated audio samples. The unmodified x16-hero
+  v1.03 HDV moved from a ~30.5k-cycle median frame (~33 FPS) to 17,150 cycles
+  (~59.5 FPS) with FM still detected; fmtest WAV still peaks at full scale
+  (32704).
+
+| Post-merge check | Result |
+|---|---|
+| Release solution build, Win32 and x64 | Both pass; CPU pre-build test passes |
+| VERA core smoke suite | 26/26 checks |
+| Win32 runtime smoke: VERA-only / Appletini-only / coexist | Pass; expected 640×480/640×400 screenshots, VRAM dumps; Appletini canvas matched exactly when VERA inactive |
+| x64 runtime smoke: Appletini-only / VERA-only / coexist | 3/3 pass |
+| FM BUSY CPU-cycle fix (`31fe2f49`) | v1.03 HDV ~59.5 FPS with FM detected; fmtest WAV ±32704 |
+| Docs alignment | README/AGENTS/VERA/VERA_tw updated for v1.33.0.0; `VERA.md` now consolidates FM record and session handoff |
+
+The user-maintained VERA docs are `VERA.md` (consolidated specification,
+implementation record, verification and session handoff notes) and `VERA_tw.md`
+(Traditional Chinese translation). The previous `VERAFM.md` and
+`applewin-session.md` files were merged into `VERA.md` and deleted. Human
+listening, interactive controls, and physical-board checks remain desirable.
+
 ## Conventions
 
 - The primary user communicates in **Traditional Chinese**; reply in kind.
+- Commit/PR policy: do not add bot/tool signatures (`Co-Authored-By` or
+  "Generated with ...") to commits; the user explicitly requested this.
 - Keep temporary profiling/debug code out of the tree when done (the old
   `QueryPerformanceCounter` profiling block in `VERACard::Update` was removed).
 - **Upstream AI Tool Use Policy (`CONTRIBUTING.md`):**

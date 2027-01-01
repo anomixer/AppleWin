@@ -44,7 +44,7 @@ public:
 	// resampling the native-rate output with linear interpolation.
 	void Render(int16_t* buf, int numSamples);
 
-	// ymfm_interface hooks: track the busy window so status reads reflect BUSY.
+	// ymfm_interface hooks: translate the chip-clock busy window to CPU cycles so status reads reflect BUSY.
 	void ymfm_set_busy_end(uint32_t clocks) override;
 	bool ymfm_is_busy() override;
 
@@ -57,8 +57,7 @@ private:
 	ymfm::ym2151 m_chip;
 	ymfm::ym2151::output_data m_output;
 	uint8_t m_regSelect;	// last value written to the address port
-	uint64_t m_clockCount;	// native-clock counter, advanced per generated sample
-	uint64_t m_busyEnd;	// native-clock count at which BUSY clears
+	uint64_t m_busyEndCycles;	// cumulative 6502 cycle at which BUSY clears
 
 	// Resampling state (native rate -> 44100)
 	double m_resamplePhase;

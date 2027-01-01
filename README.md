@@ -68,16 +68,20 @@ YM2151 either way:
 - **ZSM retrigger** — a key-off write to `$08` clocks one native YM sample
   before an immediately following key-on, so every note re-attacks instead of
   only the first one.
+- **BUSY timing** — ymfm's chip-clock BUSY window is converted to 6502 cycles
+  (`g_nCumulativeCycles`), so `YM_DATA` bit 7 clears at hardware time rather
+  than waiting for the next ~1 ms audio batch. This restores ~60 FPS playback
+  for FM-heavy titles (verified with x16-hero v1.03).
 - Can be enabled/disabled per slot (`FM Card Enabled` in the VERA configuration
   dialog, persisted per-slot in the registry). When disabled, FM ports use
   the normal empty-slot I/O behavior (`IO_Null`).
-- Verified end-to-end (2026-10-16): a guest program writing the standard
-  init + key-on sequence through the legacy `$Cs20`/`$Cs21` mapping produces
-  a full-scale FM tone in the emulator's audio output. The veramusic Apple //e ZSM stream
-  player (TITLE.ZSM, BOTHPSG.ZSM) also plays through this chain with PSG + FM.
-  For automated verification, `-fm-wav-dump` captures the first 20 s of the
-  mixed VERA buffer (stereo 16-bit @ 44100) to `VERA-fm.wav` next to the exe —
-  opt-in; without the flag nothing is written.
+- Verified end-to-end (2026-10-16, then re-verified with the `/DEVICE SELECT`
+  mapping): a guest program writing the standard init + key-on sequence
+  produces a full-scale FM tone in the emulator's audio output. The veramusic
+  Apple //e ZSM stream player (TITLE.ZSM, BOTHPSG.ZSM) also plays through this
+  chain with PSG + FM. For automated verification, `-fm-wav-dump` captures the
+  first 20 s of the mixed VERA buffer (stereo 16-bit @ 44100) to `VERA-fm.wav`
+  next to the exe — opt-in; without the flag nothing is written.
 
 > **2026-10-27 FM I/O migration (AI-assisted implementation):** FM now uses
 > `/DEVICE SELECT` (Slot 2 `$C0A0/$C0A1`, Slot 4 `$C0C0/$C0C1`). Guest
@@ -90,6 +94,10 @@ Behaviour:
   (NTSC) image is shown; the VERA framebuffer is only painted when the software
   enables VERA video output (`IsVideoOutputEnabled`). This lets VERA software
   switch between the Apple II screen and the VERA 640×480 display.
+- **Appletini ONE coexist** — upstream v1.33.0.0 Appletini ONE (slot 7) can be
+  installed alongside VERA. Active VERA output takes precedence; when VERA is
+  inactive Appletini's 640×400 canvas is centred without stretching in the
+  taller 640×480 viewport.
 - **Audio** — the VERA audio is self-contained (it does **not** borrow the
   Mockingboard/SSI263 audio model). `UpdateSound()` is driven directly by the
   DS play cursor so the write rate exactly tracks real-time playback — no
@@ -108,15 +116,16 @@ VERA reset clears layer/sprite scanline caches and rebuilds their derived
 properties, preventing stale disabled planes from painting vertical stripes
 over bitmaps and OSD text. The current Win32/x64 Release builds pass, the core
 suite passes 26/26 checks, and rebuilt [veratest](https://github.com/anomixer/veratest)
-images exercise the new FM mapping in both slots. See [VERAFM.md](VERAFM.md#6-new-mapping-verification-2026-10-27)
-for test coverage and remaining human verification.
+images exercise the new FM mapping in both slots. See [VERA.md](VERA.md#10-verification)
+for test coverage and remaining human verification. The FM implementation record
+and session handoff notes were consolidated into `VERA.md`.
 
 Running
 =======
 
-Download latest (stable) release: [AppleWin v1.32.1.0](https://github.com/AppleWin/AppleWin/releases/download/v1.32.1.0/AppleWin1.32.1.0.zip)
+Download latest (stable) release: [AppleWin v1.33.0.0](https://github.com/AppleWin/AppleWin/releases/download/v1.33.0.0/AppleWin1.33.0.0.zip)
 
-Release Notes: [v1.32.1.0](https://github.com/AppleWin/AppleWin/releases/tag/v1.32.1.0) | VERA Release: [v1.32.1.0-vera](https://github.com/anomixer/AppleWin/releases/tag/v1.32.1.0-vera)
+Release Notes: [v1.33.0.0](https://github.com/AppleWin/AppleWin/releases/tag/v1.33.0.0) | VERA Release: [v1.33.0.0-vera](https://github.com/anomixer/AppleWin/releases/tag/v1.33.0.0-vera)
 
 
 Building

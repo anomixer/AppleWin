@@ -7,11 +7,14 @@ core is a C++ port of `apple2ts`'s TypeScript implementation
 (`src/worker/devices/vera/`).
 
 > For the development architecture, build workflow and debugging notes,
-> see `AGENTS.md`.
+> see `AGENTS.md`. This document consolidates the VERA specification, the FM
+> implementation record, verification history, and session handoff notes;
+> the separate `VERAFM.md` and `applewin-session.md` files are retired.
 
 > **Note:** This fork is synced with AppleWin upstream **master** (post
-> v1.32.1.0: PNG saved images via spng, VS2026 projects, CONTRIBUTING AI
-> policy), merged 2026-10-22.
+> v1.33.0.0: Appletini ONE in slot 7, SSI263 improvements, save-state fixes,
+> PNG saved images via spng, VS2026 projects, CONTRIBUTING AI policy), merged
+> 2027-01-01.
 >
 > **Development Model:** The VERA and FM expansion card features in this fork
 > were architected, designed, and verified by human contributors, with implementation
@@ -34,18 +37,25 @@ core is a C++ port of `apple2ts`'s TypeScript implementation
 - Source code is in `source\VERACard\`:
   - `VERAVideo.h/.cpp` — display core (port of `video.ts`)
   - `VERAAudio.h/.cpp` — audio core (PSG + PCM)
+  - `VERASD.h/.cpp` — SD/MMC SPI card emulation
+  - `VERAYM.h/.cpp` — YM2151 FM daughterboard wrapper around `source\ymfm\`
   - `VERACard.h/.cpp` — slot-card integration, IO, Update, audio buffer, save-state
 
 ### Implementation status
 
 - Full VERA audio is done (16-channel PSG + PCM implemented).
 - The FM daughterboard (Yamaha YM2151) is implemented and verified
-  end-to-end (2026-10-16) — see §5 "FM daughterboard".
+  end-to-end, including the `/DEVICE SELECT` I/O migration (2026-10-27) and
+  the CPU-cycle BUSY timing fix (2027-01-01) — see §5 "FM daughterboard".
 - The SD card SPI (SD/MMC) is implemented — see §4 "SD card SPI".
 - Guest music playback (veramusic's Apple //e zsmstream player) is verified:
-  TITLE.ZSM and BOTHPSG.ZSM play and loop cleanly, with both PSG and FM
-  audible. See `AGENTS.md` → Testing → "zsmstream player — TITLE.ZSM noise
-  + loop DISK ERR: RESOLVED".
+  TITLE.ZSM and BOTHPSG.ZSM play and loop cleanly, with PSG, FM, and PCM
+  audible. The history is summarized in §11 and detailed in `AGENTS.md` →
+  Testing → "zsmstream player — TITLE.ZSM noise + loop DISK ERR: RESOLVED".
+- The fork merged upstream AppleWin `master` at v1.33.0.0 plus follow-up fixes
+  on 2027-01-01 (`83462ceb`). Appletini ONE (slot 7) now coexists with VERA,
+  and the merge restored FM 60 FPS playback by moving YM2151 BUSY timing onto
+  6502 cycles (`31fe2f49`) — see §10.
 
 ---
 
@@ -73,6 +83,17 @@ output.**
 - `VideoRefreshBuffer` skips the NTSC redraw when `IsVidVERAActive()`.
 - The framebuffer is **bottom-up** (row 0 = bottom); both VERA and NTSC map
   with `(framebufferHeight - 1) - y - borderHeight`.
+- **Upstream Appletini coexist (v1.33.0.0):** `HasExtendedVideo()` covers
+  VidHD or Appletini ONE and requests a 640×400 canvas, while VERA requests
+  640×480 (`Video::GetFrameBufferBorderlessHeight` checks `HasVidVERA()` first;
+  width uses `HasVidVERA() || HasExtendedVideo()`). When VERA output is active,
+  `Win32Frame::VideoPresentScreen` and `Video::Video_MakeScreenShot` skip the
+  Appletini frame so VERA wins. Otherwise the Appletini 640×400 frame is
+  aspect-fitted and centred inside the 640×480 viewport (40-pixel top/bottom
+  margins); `AppletiniDisplay.cpp::copyRaster` offsets its framebuffer read by
+  the same 40-row centring amount. `NTSC_VideoInit` uses `!HasExtendedVideo()`
+  for the VERA-only horizontal centring so VidHD/Appletini centring is not
+  applied twice.
 
 ### 2.3 IRQ
 
@@ -272,51 +293,87 @@ verification is covered in `test\VERATest\VERATest.cpp` (Test 7).
 
 ### FM daughterboard (YM2151)
 
-- The A2VERA board (prototype hardware "EV1" release) adds a Yamaha YM2151
-  FM chip addressed through `/DEVICE SELECT`: `$C080 + slot*$10 + 0` =
-  `YM_SEL` (register select), `+1` = `YM_DATA` (data write / status read).
-  Slot 2 uses `$C0A0/$C0A1`; Slot 4 uses `$C0C0/$C0C1`. The legacy
-  `$Cs20/$Cs21` FM mapping is removed; VERA video/SD remain in the Cx region.
-- Emulated by `source/VERACard/VERAYM.h/.cpp` wrapping the `ymfm::ym2151`
-  core (`source/ymfm/`, BSD-3-Clause): the socket can take a genuine YM2151
-  or the OPM2151 (a modern FPGA drop-in replacement for the vintage YM2151)
-  — the emulated chip is the YM2151 either way. Native ~55,930 Hz
-  output (chip clock
-  3,579,545 / 64) is linearly resampled to 44.1 kHz and mixed into the VERA
-  DS voice buffer.
-- **Mixer balance**: the VERA bus (PSG + PCM) is doubled and the YM2151 added
-  at 1× — `mixed = (PSG + PCM) * 2 + YM`, clamped to int16 (see §2.4).
-- **ZSM retrigger**: a `$08` write with operator mask 0 (`(val & 0x78) == 0`)
+**Hardware and address mapping.** The A2VERA board (prototype hardware "EV1"
+release) adds a Yamaha YM2151 FM chip addressed via `/DEVICE SELECT`, following
+Michael Morrison's KansasFest 2026 talk and the EV1 prototype. The socket can
+take a genuine YM2151 or the OPM2151, a modern FPGA drop-in replacement; the
+emulated chip is the YM2151 either way.
+
+| Interface | Legacy implementation (removed) | Current hardware mapping |
+| :--- | :--- | :--- |
+| Bus select | `/IO SELECT` (Pin 1, 256 bytes/slot) | `/DEVICE SELECT` (Pin 41, 16 bytes/slot) |
+| Generic formula | `$Cs20` / `$Cs21` | `$C0(8+s)0` / `$C0(8+s)1` |
+| Slot 2 | `YM_SEL` `$C220`, `YM_DATA` `$C221` | `YM_SEL` `$C0A0`, `YM_DATA` `$C0A1` |
+| Slot 4 | `YM_SEL` `$C420`, `YM_DATA` `$C421` | `YM_SEL` `$C0C0`, `YM_DATA` `$C0C1` |
+| VERA video / SD | `$Cs00-$Cs1F` (`$C200` / `$C400`) | unchanged |
+| Register names | `YM_REG` / `YM_DATA` | `YM_SEL` / `YM_DATA` |
+
+The legacy `$Cs20/$Cs21` FM mapping is removed; VERA video/SD remain in the Cx
+region. Guest programs and disks using the old addresses must be rebuilt.
+VERA C0 offsets other than 0/1, reads of the write-only select port, and
+disabled FM all use `IO_Null`.
+
+**Core selection and implementation.** `source\VERACard\VERAYM.h/.cpp` wraps
+the `ymfm::ym2151` core (`source\ymfm\`, BSD-3-Clause). ymfm was chosen over
+Nuked-OPM: Nuked's gate-level simulation is too heavy for smooth playback and
+JS/Wasm portability, while ymfm is the same optimized core used by apple2ts.
+
+- Native YM2151 clock: `kYMClock = 3,579,545 Hz`; native sample rate ~55,930 Hz
+  (3,579,545 / 64). `VERAYM::Render()` linearly resamples to 44.1 kHz and mixes
+  into the VERA DS voice buffer; §2.4 gives the mixer balance
+  `(PSG + PCM) * 2 + YM`.
+- FM uses `/DEVICE SELECT` (Slot 2 `$C0A0/$C0A1`, Slot 4 `$C0C0/$C0C1`), a
+  per-slot `FM Card Enabled` registry setting, and the GUI checkbox. When
+  disabled the FM ports are empty-slot `IO_Null`.
+- **ZSM retrigger:** a `$08` write with operator mask 0 (`(val & 0x78) == 0`)
   clocks one native YM sample in `VERAYM::WriteData` (`ClockKeyOff()`), so an
-  immediately following key-on starts a fresh attack. ymfm only samples the
-  key state once per generated sample; without this, a key-off + key-on in the
-  same tick cancels and every note after the first decays.
-- The status register reflects the chip's BUSY window (bit 7 set for ~32 chip
-  clocks after each data write); a guest program must **poll `YM_DATA` bit 7**.
-- Enable/disable per slot (`FM Card Enabled` in the VERA configuration
-  dialog, persisted in the per-slot registry). When disabled, FM ports use
-  the normal empty-slot I/O behavior (`IO_Null`).
-- Verified end-to-end (2026-10-16): a guest program writing the standard
-  init + key-on sequence produces a full-scale FM tone. Automated
-  verification: `-fm-wav-dump` captures the first 20 s of the mixed VERA
-  buffer (PSG + PCM + FM sum, stereo 16-bit @ 44100) to `VERA-fm.wav` next
-  to the exe; opt-in, nothing is written without the flag. With headless
-  `-run-cycles` use ≥ ~8M cycles (the test disk's key-on is at ~6.2M cycles):
-  ```
-  AppleWin.exe -s2 vera -s6 diskii -d1 fmtest.po -power-on -log -run-cycles 12000000 -fm-wav-dump
-  ```
-  (`fmtest.po` is not committed in `veramusic`; build it first with
-  `node veramusic/tools/build_fmtest_po.mjs`.)
-- Guest-side music playback uses `C:\dev\veramusic`'s Apple //e ZSM
-  stream player (`zsmstream.asm`, PSG + FM + PCM via the daughterboard),
-  shipped as the 94-song `melodius.hdv` jukebox:
-  `AppleWin.exe -s2 vera -s7 hdc -h1 C:\dev\veramusic\melodius.hdv -power-on`.
-  Verified with TITLE.ZSM and BOTHPSG.ZSM (PSG + FM, clean loop seeks) and
-  with the non-60 Hz files: the player normalizes a ZSM header tick rate to
-  60 Hz output frames (zsmkit semantics), so Headbanger! at 240 ticks/s
-  plays at tempo. The debugging history and residual limitations are in
-  `AGENTS.md` → Testing → "zsmstream player — TITLE.ZSM noise + loop DISK
-  ERR: RESOLVED".
+  immediately following key-on starts a fresh attack. ymfm samples key state
+  once per generated sample; without this clock a same-tick key-off + key-on
+  cancels and every note after the first decays.
+- **BUSY timing (2027-01-01 fix):** `ymfm_set_busy_end(clocks)` converts
+  ymfm's chip-clock window (`32 * clock_prescale()`, i.e. 64 chip clocks at OPM
+  prescale 2, ~17.9 µs) with `g_fCurrentCLK6502 / kYMClock` to an absolute
+  `g_nCumulativeCycles` deadline. `ymfm_is_busy()` compares
+  `g_nCumulativeCycles < m_busyEndCycles` (about 19 6502 cycles at 1.02 MHz).
+  Previously BUSY advanced only in `Generate()` during `UpdateSound()`, so a
+  guest polling `YM_DATA` bit 7 waited until the next ~1 ms audio batch;
+  FM-heavy x16-hero v1.03 dropped to ~33 FPS. The CPU-cycle deadline restores
+  VSYNC-bound playback (~59.5 FPS) without disabling FM. Guests must still poll
+  `YM_DATA` bit 7 (status bit 7 = BUSY; reserved status bits are checked by
+  detection probes).
+
+**I/O migration (2026-10-27).** AppleWin registers separate C0 FM handlers and
+Cx VERA handlers. Only C0 offsets 0/1 access YM2151; unused offsets and disabled
+FM use `IO_Null`. The legacy Cx FM interception is removed, so `$Cs20/$Cs21`
+follow normal VERA register mirroring. VERA video, SD, audio timing, and mixing
+are unchanged. This migration was AI-assisted; older playback evidence
+predates it, and historical guest binaries must be rebuilt before repeating FM
+tests.
+
+**Verification and companion tools.** Verified end-to-end (2026-10-16: guest
+initialization plus key-on produces a full-scale ~440 Hz FM tone, both
+real-time and headless). Automated `-fm-wav-dump` captures the first 20 s of the
+mixed VERA buffer (PSG + PCM + FM, stereo 16-bit @ 44100) to `VERA-fm.wav` next
+to the exe; opt-in only, nothing is written without the flag. Headless
+`-run-cycles` runs need ≥ ~8M cycles (the fmtest key-on is at ~6.2M cycles):
+
+```
+AppleWin.exe -s2 vera -s6 diskii -d1 fmtest.po -power-on -log -run-cycles 12000000 -fm-wav-dump
+```
+
+(`fmtest.po` is not committed in `veramusic`; build it first with
+`node veramusic/tools/build_fmtest_po.mjs`.) The 2026-10-27 new-mapping
+verification and the 2027-01-01 BUSY fix re-check are detailed in §10.
+
+Guest-side music playback uses `C:\dev\veramusic`'s Apple //e ZSM stream
+player (`zsmstream.asm`, PSG + FM + PCM via the daughterboard), shipped as the
+94-song `melodius.hdv` jukebox:
+`AppleWin.exe -s2 vera -s7 hdc -h1 C:\dev\veramusic\melodius.hdv -power-on`.
+Verified with TITLE.ZSM and BOTHPSG.ZSM (PSG + FM clean loop seeks) and with
+non-60 Hz files: the player normalizes a ZSM header tick rate to 60 Hz output
+frames (zsmkit semantics), so Headbanger! at 240 ticks/s plays at tempo. PCM
+streaming and 8 kHz re-quantization details are in §11; debugging history is in
+`AGENTS.md` → Testing.
 
 ---
 
@@ -377,13 +434,17 @@ both take effect together.
 
 ```powershell
 $msbuild = "C:\Program Files\Microsoft Visual Studio\2022\Community\MSBuild\Current\Bin\MSBuild.exe"
+# Win32 -> Release\AppleWin.exe
 & $msbuild "AppleWin-VS2022.sln" /p:Configuration=Release /p:Platform=Win32 /v:normal /nologo
+# x64 -> x64\Release\AppleWin-x64.exe
+& $msbuild "AppleWin-VS2022.sln" /p:Configuration=Release /p:Platform=x64 /v:normal /nologo
 ```
 
 > Note: build via the **solution** (not the individual `.vcxproj`) so the
 > `TestCPU6502` dependency is ordered correctly. Single-threaded is more
 > reliable (`/m` can produce "Build FAILED" with 0 errors); if `AppleWin.exe`
-> is still running the link fails with LNK1104 — stop it first.
+> or `AppleWin-x64.exe` is still running the link fails with LNK1104 — stop it
+> first.
 
 ---
 
@@ -414,11 +475,125 @@ previously active Layer 1 and sprite state across reset.
   scanline probe sees live values; true cycle-by-cycle midline raster effects
   are still approximated.
 
-## 10. Verification (2026-10-27)
+## 10. Verification
 
-Both Release solution builds pass (Win32/x64), including the CPU pre-build
-test. The VERA core suite passes 26/26 checks. New-mapping runtime coverage
-includes 26 Win32 cases and 2 x64 cases; another 8 RGB/full-scanline runs cover
-the reset fix. Guest images `veratest.po`, `slideshow.hdv` and its ZIP were
-rebuilt in the companion `veratest` repository. See `VERAFM.md` sections 6/7
-for assertions, temporary QA image differences and human verification scope.
+### FM mapping and display reset checks (2026-10-27)
+
+Both Release solution builds (Win32/x64) pass, including the CPU pre-build
+test, and the VERA core smoke suite passes 26/26 checks after the reset
+regressions below. An isolated handler harness checked both slot decoders, BUSY
+status, unused ports, disabled FM, legacy VERA aliases, and slot isolation.
+
+`C:\dev\veratest` builds both slots with the new `/DEVICE SELECT` ports. Its
+BASIC launchers and all FM players share a bounded BUSY transition probe rather
+than the obsolete Cx address-latch signature. `veratest.po`, `slideshow.hdv`,
+and `slideshow.hdv.zip` were rebuilt; all 31,147 music ticks remain unchanged.
+The Win32 runtime matrix passes 26/26: all seven demos in both slots with FM,
+plus menus, sprite/sound, Sonic, and slideshow without FM. Save-state flags,
+VRAM contents, and nonzero WAV captures were checked. Sonic used 50M cycles for
+its longer floppy load. Slideshow QA used temporary autoplay images with CANYON
+first to exercise FM immediately; the delivered image retains SB-INTRO first
+(its FM enters around 114 seconds). Additional x64 runtime smoke tests passed
+2/2: Slot 2 BASIC menu/FM detection and Slot 4 slideshow FM playback with a
+nonzero WAV capture.
+
+The vertical stripes reported in `veratest/err.png` exposed missing raster
+cache initialization in `VERAVideo::Reset`. Reset now clears all layer, sprite,
+and compositor scanline buffers and rebuilds derived properties. Regression
+tests verify all 307,200 pixels after previously rendering Layer 1 or a sprite;
+the core suite passes 26/26. Both slots passed sprite/sound, Sonic, and
+slideshow checks in RGB mode with full scanlines (8/8 runtime cases, including
+FM-off slideshow cases). The user's 24-line BASIC ABOUT page was preserved and
+`veratest.po` rebuilt (maximum 39 characters; no final newline on the key
+prompt). Physical hardware, listening, and interactive controls still need
+human verification.
+
+### Upstream v1.33.0.0 merge and regression verification (2027-01-01)
+
+Merged `origin/master` (`b25e1dba`, containing upstream v1.33.0.0 and its
+follow-up fixes) into `feat/verafm` as commit `83462ceb`. Resolutions kept both
+cards registered while avoiding the resource-ID collision:
+
+- Register `CT_VERA` and `CT_Appletini` in card selection, settings apply/reset,
+  and single-instance lists.
+- Renumber `IDD_VERA_SD_CARD` from 176 to 179 (Appletini uses 176–178) and bump
+  the generated next resource/control IDs.
+- Request width 640 for VERA or extended video, height 480 for VERA, otherwise
+  400 for VidHD/Appletini; use `HasExtendedVideo()` in the NTSC horizontal
+  centring guard so Appletini/VidHD centring is not applied twice.
+- Let active VERA output override Appletini display. When VERA is inactive,
+  center Appletini's 640×400 canvas in the 640×480 viewport without distortion;
+  apply the same fit to screenshots and offset Appletini's framebuffer reads by
+  40 rows.
+- Initialize `Video::m_hasVidVERA` to false in the constructor.
+
+Verification after the merge (Win32 isolated INI, x64 where noted):
+
+| Check | Result |
+|---|---|
+| Release solution builds, Win32 and x64 | Pass; CPU pre-build test passes |
+| VERA core smoke suite | 26/26 |
+| VERA-only TimePilot smoke (20M cycles) | Pass; 640×480 screenshot, VRAM dump generated |
+| Appletini-only smoke (5M cycles) | Pass; 640×400 screenshot |
+| VERA + Appletini coexist | Pass; when VERA is inactive the central 640×400 pixels match Appletini-only exactly, with black margins; active VERA renders its own 640×480 output |
+| x64 runtime smoke: Appletini-only, VERA-only, coexist | 3/3 pass; expected screenshots and 131,072-byte VRAM dumps |
+| FM BUSY fix (`31fe2f49`) with unmodified x16-hero v1.03 HDV | Median frame 17,150 cycles (~59.5 FPS), up from ~30.5k (~33 FPS); startup still reports `YM2151 (OPM) FM CHIP FOUND` |
+| FM audio chain after BUSY fix | fmtest WAV peak ±32704 (full scale), nonzero |
+
+These builds and tests are not a substitute for listening, interactive controls,
+or physical-board verification. The version notes in README/AGENTS/VERA were
+updated in commit `feb0d7bf`.
+
+## 11. Companion repositories and guest tooling
+
+- `C:\dev\veramusic` — Apple II music toolchain and ZSM player. The 94-song
+  `melodius.hdv` jukebox has a two-level menu; `tools/build_melodius.mjs`
+  supports `--list` and `--autoplay <songIdx>` (the latter writes
+  `%TEMP%\melodius_autoplay.hdv`). `fmtest.po` is a local test artifact, not
+  committed; regenerate it with `node tools/build_fmtest_po.mjs`.
+- The Apple //e `zsmstream` player streams ZSM via ProDOS MLI into double frame
+  buffers (`FB_A=$7300` / `FB_B=$7500`), outputs PSG + YM2151 FM + PCM, and
+  normalizes non-60 Hz header tick rates to 60 Hz output frames. PCM lives in
+  companion `<name>.PCM` files on the same volume (ProDOS 8 rejects a second
+  OPEN on an open file with `$50`), and the build caps PCM songs at 8,011 B/s
+  mono / 16,022 B/s stereo (8 kHz VERA rate 21), re-quantizing 16-bit
+  instruments to dithered 8-bit. Full debugging history and verification data
+  are in `AGENTS.md` under Testing.
+- `C:\dev\veratest` — assembly/BASIC tooling and rebuilt test images used by
+  the VERA/FM runtime matrix.
+- `C:\dev\apple2ts` — TypeScript reference implementation for VERA video, PSG,
+  PCM, and FM behaviour.
+- `C:\dev\Time-Pilot\TimePilot-IIvera\TimePilot-IIvera.hdv` — repeated smoke
+  disk for VERA + Slot 7 HDC (`Release\AppleWin.exe -s2 vera -s7 hdc -h1 ...`).
+- `C:\dev\emu\ap2\prodos243.po` — external ProDOS base disk used while building
+  guest test images.
+
+## 12. Session handoff notes (2027-01-01)
+
+- Repository and remotes: branch `feat/verafm`; `origin` is upstream
+  `AppleWin/AppleWin`, `fork` is `anomixer/AppleWin`. `HEAD` and
+  `fork/feat/verafm` synced at `feb0d7bf`:
+  - `83462ceb` — merge upstream master (`b25e1dba`, post-v1.33.0.0).
+  - `31fe2f49` — VERAYM BUSY timing converted to CPU cycles.
+  - `feb0d7bf` — README/AGENTS/VERA version documentation updated to
+    v1.33.0.0.
+- Workspace: `C:\dev\AppleWin`; Release outputs
+  `Release\AppleWin.exe` (Win32) and `x64\Release\AppleWin-x64.exe` (x64).
+  Build through `AppleWin-VS2022.sln`, single-threaded, and stop a running exe
+  first to avoid LNK1104. See §7 and `AGENTS.md`.
+- `Release\VERA.log` appends across runs; filter by the latest run's marker
+  (VERAYM ids restart at `write YM_REG=8`). It is only written in Release when
+  `-log` is enabled; `-log` also throttles VERA-heavy emulation because opening
+  and closing the log for each register write slows timing measurements. Keep
+  `-log` off for performance measurements.
+- Temporary profiling/debug probes must be removed from the tree when done.
+  Untracked QA/build artifacts (`test_out.txt`, release ZIPs/folders, dump/WAV
+  files) are not for commit.
+- Commit/PR policy: do not add bot/tool signatures (`Co-Authored-By` or
+  "Generated with ...") to commits; the primary user communicates in
+  Traditional Chinese.
+- Historical veramusic work (2026-10-22 to 2026-10-23): TITLE.ZSM noise/loop
+  fixes, FM retrigger, X16 mixer balance, PCM streaming validation, and 8 kHz
+  PCM build caps were completed in the `veramusic` repository; the AppleWin
+  side needed only VERA logging filtering. Detailed logs and reproductions live
+  in `AGENTS.md`.

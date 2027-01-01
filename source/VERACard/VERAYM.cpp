@@ -1,13 +1,20 @@
 /*
   VERAYM.cpp - A2VERA FM audio (YM2151 / OPM2151) core wrapper around ymfm
 */
+#include "StdAfx.h"
+
 #include "VERAYM.h"
+
+#include <cmath>
+
+#include "Common.h"
+#include "Core.h"
+#include "CPU.h"
 
 VERAYM::VERAYM()
 	: m_chip(*this)
 	, m_regSelect(0)
-	, m_clockCount(0)
-	, m_busyEnd(0)
+	, m_busyEndCycles(0)
 	, m_resamplePhase(0)
 	, m_prevL(0), m_prevR(0)
 	, m_curL(0), m_curR(0)
@@ -23,8 +30,7 @@ void VERAYM::Reset()
 {
 	m_chip.reset();
 	m_regSelect = 0;
-	m_clockCount = 0;
-	m_busyEnd = 0;
+	m_busyEndCycles = 0;
 	m_resamplePhase = 0;
 	m_prevL = m_prevR = m_curL = m_curR = 0;
 }
@@ -58,7 +64,6 @@ void VERAYM::Generate(int16_t* outL, int16_t* outR)
 	m_chip.generate(&m_output, 1);
 	*outL = (int16_t)m_output.data[0];
 	*outR = (int16_t)m_output.data[1];
-	m_clockCount += 64;
 }
 
 void VERAYM::ClockKeyOff()
@@ -94,10 +99,15 @@ void VERAYM::Render(int16_t* buf, int numSamples)
 
 void VERAYM::ymfm_set_busy_end(uint32_t clocks)
 {
-	m_busyEnd = m_clockCount + clocks;
+	// ymfm reports the BUSY window in YM2151 clocks (3.579545 MHz), not in
+	// generated audio samples. Convert it to 6502 cycles so the guest sees
+	// BUSY clear at the correct time instead of waiting for the next audio
+	// update batch (~1 ms, many frame-budget cycles on a 1 MHz Apple II).
+	const double cpuCycles = static_cast<double>(clocks) * g_fCurrentCLK6502 / kYMClock;
+	m_busyEndCycles = g_nCumulativeCycles + static_cast<uint64_t>(std::ceil(cpuCycles));
 }
 
 bool VERAYM::ymfm_is_busy()
 {
-	return m_clockCount < m_busyEnd;
+	return g_nCumulativeCycles < m_busyEndCycles;
 }
